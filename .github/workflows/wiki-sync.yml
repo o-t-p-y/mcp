@@ -25,6 +25,7 @@ jobs:
             mkdir -p "$WORK/wiki"
             cd "$WORK/wiki"
             git init -b master
+            git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.wiki.git"
           }
           cd "$WORK/wiki"
           rsync -a --delete --exclude='.git' "$GITHUB_WORKSPACE/docs/wiki/" ./
@@ -36,6 +37,4 @@ jobs:
             exit 0
           fi
           git commit -m "docs(wiki): sync from docs/wiki @ ${{ github.sha }}"
-          git remote remove origin 2>/dev/null || true
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.wiki.git"
-          git push -u origin HEAD:master --force-with-lease
+          git push origin HEAD:master
