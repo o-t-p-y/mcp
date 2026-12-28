@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -231,15 +232,109 @@ export const TOOLS = [
       required: ["project_id", "name"],
     },
   },
+  {
+    name: "referral_overview",
+    description:
+      "Get your referral overview exactly as the OTPy API returns it: referral code, whether the code can still change, current percent, fee, minimum cash-out, referral balance, total earned, referee count, and pending/past cash-outs. Amounts are in tomans; balances can be negative and pass through unchanged. Requires a user_key with the 'billing' scope, verified live against the OTPy API; user keys limited to specific projects are refused. Bank account (شبا) setup is dashboard-only and not available as a tool.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      required: [],
+    },
+  },
+  {
+    name: "referral_earnings",
+    description:
+      "List your signed referral earnings (clawbacks are negative; amounts are in tomans). Requires a user_key with the 'billing' scope, verified live against the OTPy API; user keys limited to specific projects are refused. Optional from/to (YYYY-MM-DD, pass both together), referee_id (exact referee user ID), cursor, limit (1-1000; default 50), and format ('json' or 'csv'). CSV is passed through from the API unchanged. If more pages exist, the result says so and includes the next cursor in both formats; follow the cursor until no next cursor is returned instead of truncating.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        from: { type: "string", format: "date", description: "Inclusive start date (YYYY-MM-DD); pass together with to." },
+        to: { type: "string", format: "date", description: "Inclusive end date (YYYY-MM-DD); pass together with from." },
+        referee_id: { type: "string", description: "Optional exact referee user ID (UUID)." },
+        cursor: { type: "string", description: "Pagination cursor returned by a previous referral_earnings call." },
+        limit: { type: "integer", minimum: 1, maximum: 1000, description: "Rows per page (default 50, maximum 1000)." },
+        format: { type: "string", enum: ["json", "csv"], description: "Output format (default json)." },
+      },
+      required: [],
+    },
+  },
+  {
+    name: "referral_set_code",
+    description:
+      "Change your referral code. Requires a user_key with both the 'write' and 'billing' scopes, verified live against the OTPy API; user keys limited to specific projects are refused. The code can be changed only ONCE and forever: the change cannot be undone, and your old code and all links using it stop working. Requires confirm: true; without it no API call is made and a warning is returned.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: { type: "string", description: "New referral code (5-20 characters: A-Z, 0-9, underscore or hyphen)." },
+        confirm: { type: "boolean", description: "Must be true to confirm this permanent, one-time change." },
+      },
+      required: ["code", "confirm"],
+    },
+  },
+  {
+    name: "referral_cashout",
+    description:
+      "Request a cash-out from your referral balance to the bank account (شبا) saved in the dashboard «کسب درآمد» page. Amount is in tomans and must be a positive safe integer. Requires a user_key with both the 'write' and 'billing' scopes, verified live against the OTPy API; user keys limited to specific projects are refused. This moves money and requires confirm: true; without it no API call is made and a warning is returned. A fee applies — read the current fee and minimum with referral_overview or the dashboard (no rate or minimum is hardcoded here). Bank account (شبا) setup is dashboard-only; if the API reports iban_required, add it in the dashboard «کسب درآمد» page. Accepts an optional idempotency_key or generates a UUID; the key used is always returned and must be reused on retry (the tool never retries automatically).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        amount_toman: { type: "integer", minimum: 1, description: "Cash-out amount in tomans (positive safe integer)." },
+        idempotency_key: { type: "string", description: "Optional idempotency key (up to 100 characters); generated as a UUID if omitted." },
+        confirm: { type: "boolean", description: "Must be true to confirm this money-moving cash-out request." },
+      },
+      required: ["amount_toman", "confirm"],
+    },
+  },
+  {
+    name: "referral_transfer",
+    description:
+      "Transfer an amount in tomans from your referral balance to your main wallet. Amount must be a positive safe integer. Requires a user_key with both the 'write' and 'billing' scopes, verified live against the OTPy API; user keys limited to specific projects are refused. This moves money and requires confirm: true; without it no API call is made and a warning is returned. A fee applies — read the current fee with referral_overview or the dashboard (no rate is hardcoded here). Accepts an optional idempotency_key or generates a UUID; the key used is always returned and must be reused on retry (the tool never retries automatically).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        amount_toman: { type: "integer", minimum: 1, description: "Transfer amount in tomans (positive safe integer)." },
+        idempotency_key: { type: "string", description: "Optional idempotency key (up to 100 characters); generated as a UUID if omitted." },
+        confirm: { type: "boolean", description: "Must be true to confirm this money-moving transfer." },
+      },
+      required: ["amount_toman", "confirm"],
+    },
+  },
 ];
 
 // Tools requiring the `write` scope on the presented user_key.
-const WRITE_TOOLS = ["send_test_otp", "verify_test_otp", "create_api_key"];
+const WRITE_TOOLS = [
+  "send_test_otp",
+  "verify_test_otp",
+  "create_api_key",
+  "referral_set_code",
+  "referral_cashout",
+  "referral_transfer",
+];
 // Tools requiring the `billing` scope on the presented user_key.
 // Mapping per the plan: billing -> get_balance/list_api_keys/topup endpoints.
 // `root` is never a separate gate -- it is just "has both write AND billing".
-const BILLING_TOOLS = ["get_balance", "list_api_keys", "list_transactions"];
-const USER_KEY_TOOLS = ["list_projects", "list_otp_messages", "list_transactions"];
+// Referral writes need both write AND billing; referral reads need billing.
+const BILLING_TOOLS = [
+  "get_balance",
+  "list_api_keys",
+  "list_transactions",
+  "referral_overview",
+  "referral_earnings",
+  "referral_set_code",
+  "referral_cashout",
+  "referral_transfer",
+];
+const USER_KEY_TOOLS = [
+  "list_projects",
+  "list_otp_messages",
+  "list_transactions",
+  "referral_overview",
+  "referral_earnings",
+  "referral_set_code",
+  "referral_cashout",
+  "referral_transfer",
+];
 
 export interface UserKeyScopes {
   write: boolean;
@@ -267,6 +362,7 @@ export async function verifyUserKeyScopes(
   config: McpServerConfig,
   fetchFn: typeof fetch = globalThis.fetch,
   projectId?: string,
+  signal?: AbortSignal,
 ): Promise<ScopeVerification> {
   if (!config.userKey) {
     return {
@@ -280,9 +376,13 @@ export async function verifyUserKeyScopes(
     const url = new URL(`${config.baseUrl}/v1/user-keys/self`);
     if (projectId) url.searchParams.set("project_id", projectId);
 
-    const res = await fetchFn(url.toString(), {
+    const fetchPromise = fetchFn(url.toString(), {
       headers: { authorization: `Bearer ${config.userKey}` },
+      ...(signal ? { signal } : {}),
     });
+    const res = signal
+      ? await awaitWithAbort(Promise.resolve(fetchPromise), signal)
+      : await fetchPromise;
 
     if (res.status === 401) {
       return { ok: false, reason: "The configured user_key was rejected (invalid, unknown, or revoked)." };
@@ -291,7 +391,10 @@ export async function verifyUserKeyScopes(
       return { ok: false, reason: `Scope verification request failed with status ${res.status}.` };
     }
 
-    const data = (await res.json()) as {
+    const bodyPromise = res.json();
+    const data = (signal
+      ? await awaitWithAbort(Promise.resolve(bodyPromise), signal)
+      : await bodyPromise) as {
       write?: unknown;
       billing?: unknown;
       root?: unknown;
@@ -375,9 +478,471 @@ function requireApiKey(config: McpServerConfig): ToolResult | null {
   return config.apiKey ? null : toolError("Error: OTPY_API_KEY is not configured.");
 }
 
+type ReferralToolName =
+  | "referral_overview"
+  | "referral_earnings"
+  | "referral_set_code"
+  | "referral_cashout"
+  | "referral_transfer";
+
+function isReferralTool(name: string): name is ReferralToolName {
+  return (
+    name === "referral_overview" ||
+    name === "referral_earnings" ||
+    name === "referral_set_code" ||
+    name === "referral_cashout" ||
+    name === "referral_transfer"
+  );
+}
+
+/** Confirmation warnings are checked before any network call (including scope check). */
+function referralConfirmWarning(name: string, args: Record<string, unknown>): ToolResult | null {
+  if (!isReferralTool(name) || name === "referral_overview" || name === "referral_earnings") {
+    return null;
+  }
+  if (args.confirm === true) return null;
+  const noCall = "No API call was made.";
+  if (name === "referral_set_code") {
+    return toolError(
+      `Warning: your referral code can be changed only ONCE, and the change is forever. It cannot be undone, and your old code and all links using it stop working. ${noCall} Call referral_set_code again with confirm: true if you understand and want to proceed.`,
+    );
+  }
+  if (name === "referral_cashout") {
+    return toolError(
+      `Warning: referral_cashout moves money from your referral balance by creating a cash-out request that pays to the bank account (شبا) saved in the dashboard «کسب درآمد» page. A fee applies — read the current fee and minimum with referral_overview or the dashboard; no rate or minimum is hardcoded here. ${noCall} Call referral_cashout again with confirm: true to proceed.`,
+    );
+  }
+  return toolError(
+    `Warning: referral_transfer moves money from your referral balance into your main wallet. A fee applies — read the current fee with referral_overview or the dashboard; no rate is hardcoded here. ${noCall} Call referral_transfer again with confirm: true to proceed.`,
+  );
+}
+
+type ReferralApiResult =
+  | { ok: boolean; status: number; body: string; headers: Headers | null }
+  | { transportError: string };
+
+function referralEndpoint(config: McpServerConfig, path: string): string {
+  return new URL(`${config.baseUrl.replace(/\/+$/, "")}${path}`).toString();
+}
+
+/** AbortSignal.timeout only rejects fetch implementations that honor the signal; race
+ *  both response headers and body reading against the same signal explicitly. */
+async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw signal.reason ?? new Error("The operation timed out");
+  return await new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("The operation timed out"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function requestReferralApi(
+  fetchFn: typeof fetch,
+  buildUrl: () => string,
+  init: RequestInit,
+): Promise<ReferralApiResult> {
+  let target: string;
+  try {
+    target = buildUrl();
+  } catch (err) {
+    return {
+      transportError: `Invalid OTPy base URL (check OTPY_BASE_URL / --base-url): ${String(err)}`,
+    };
+  }
+  const signal = AbortSignal.timeout(30_000);
+  try {
+    const res = await awaitWithAbort(Promise.resolve(fetchFn(target, { ...init, signal })), signal);
+    const body = await awaitWithAbort(Promise.resolve(res.text()), signal);
+    return { ok: res.ok, status: res.status, body, headers: res.headers ?? null };
+  } catch (err) {
+    return { transportError: `Network error or timeout: ${String(err)}` };
+  }
+}
+
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Not JSON.
+  }
+  return null;
+}
+
+function parseJsonValue(text: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function mapReferralErrorCode(kind: ReferralToolName, code: string): string | null {
+  switch (code) {
+    case "unauthorized":
+      return "The configured user_key was rejected (invalid, unknown, or revoked).";
+    case "forbidden":
+      return "Access denied: referral tools require an unrestricted user_key with the required scopes; user keys limited to specific projects are refused.";
+    case "service_unavailable":
+      return "The referral service is temporarily unavailable. Try again shortly.";
+    case "overflow":
+      return "The API could not safely represent one of the amounts; check referral_overview for current balances.";
+    case "bad_date_range":
+      return "Invalid date range: pass both from and to as YYYY-MM-DD with to on or after from and within the allowed range.";
+    case "bad_referee_id":
+      return "referee_id must be a valid UUID.";
+    case "bad_limit":
+      return "limit must be an integer between 1 and 1000.";
+    case "bad_cursor":
+      return "Invalid cursor; use the cursor returned by the previous referral_earnings response.";
+    case "bad_format":
+      return "format must be json or csv.";
+    case "bad_code_input":
+      return "Invalid referral code input; code must be a string of at most 64 characters.";
+    case "invalid":
+      if (kind === "referral_set_code") {
+        return "Invalid referral code: use 5-20 characters (A-Z, 0-9, _ or -) and choose a code different from your current one.";
+      }
+      return "Invalid request for this referral operation; check the amount and parameters.";
+    case "taken":
+      return "That referral code is already in use. Choose a different code.";
+    case "already_changed":
+      return "Your referral code has already been changed once and can never be changed again.";
+    case "kyc_required":
+      return "Identity verification (KYC) must be completed before requesting a cash-out.";
+    case "iban_required":
+      return "No bank account (شبا) is saved yet. Add your شبا in the dashboard «کسب درآمد» page, then retry.";
+    case "below_minimum":
+      return "Amount is below the current minimum cash-out amount; read the current minimum with referral_overview.";
+    case "insufficient":
+      return "Insufficient referral balance.";
+    case "pending_exists":
+      return "A cash-out request is already pending; wait for it to be resolved before requesting another.";
+    case "bad_cashout_input":
+      return "Invalid cash-out input; amount_toman must be a positive safe integer and idempotency_key must be at most 100 characters.";
+    case "bad_transfer_input":
+      return "Invalid transfer input; amount_toman must be a positive safe integer and idempotency_key must be at most 100 characters.";
+    case "conflict":
+      return "This idempotency_key was already used with different parameters. Use a new idempotency_key for a different request. Check referral_overview to see whether the original request was recorded.";
+    default:
+      return null;
+  }
+}
+
+function formatReferralError(kind: ReferralToolName, status: number, body: string): string {
+  const parsed = parseJsonObject(body);
+  const code = typeof parsed?.error === "string" ? parsed.error : null;
+  if (code) {
+    const mapped = mapReferralErrorCode(kind, code);
+    return mapped
+      ? `${mapped} (error: ${code})`
+      : `Referral API request failed with HTTP ${status} (error: ${code}).`;
+  }
+  const raw = body.trim().slice(0, 300);
+  return raw
+    ? `Referral API request failed with HTTP ${status}: ${raw}`
+    : `Referral API request failed with HTTP ${status}.`;
+}
+
+function formatReferralJsonSuccess(body: string, key?: string): ToolResult {
+  const parsed = parseJsonValue(body);
+  let text: string;
+  if (parsed.ok) {
+    if (key && parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value)) {
+      text = JSON.stringify(
+        { ...(parsed.value as Record<string, unknown>), idempotency_key: key },
+        null,
+        2,
+      );
+    } else {
+      text = JSON.stringify(parsed.value, null, 2);
+    }
+  } else {
+    text = body.trim();
+    if (key) text = `${text}${text ? "\n" : ""}idempotency_key: ${key}`;
+  }
+  return { content: [{ type: "text", text }] };
+}
+
+function pagingNotice(cursor: string): string {
+  return `More pages are available. Next cursor (next_cursor): ${cursor}. Call referral_earnings again with cursor="${cursor}" and the same filters to fetch the next page.`;
+}
+
+function formatEarningsJsonSuccess(body: string): ToolResult {
+  const parsed = parseJsonObject(body);
+  if (parsed) {
+    const cursor =
+      typeof parsed.next_cursor === "string" && parsed.next_cursor.length > 0
+        ? parsed.next_cursor
+        : null;
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            cursor ? { ...parsed, notice: pagingNotice(cursor) } : parsed,
+            null,
+            2,
+          ),
+        },
+      ],
+    };
+  }
+  return { content: [{ type: "text", text: body.trim() }] };
+}
+
+function formatEarningsCsvSuccess(body: string, nextCursor: string | null): ToolResult {
+  if (!nextCursor) return { content: [{ type: "text", text: body }] };
+  const separator = body.endsWith("\n") ? "\n" : "\n\n";
+  return {
+    content: [
+      {
+        type: "text",
+        text: `${body}${separator}${pagingNotice(nextCursor)}`,
+      },
+    ],
+  };
+}
+
+const RETRY_MAYBE =
+  "The first request may have gone through. Retry with the same idempotency_key.";
+const NO_MONEY_MOVED = "No money was moved.";
+
+function referralErrorCode(body: string): string | null {
+  const parsed = parseJsonObject(body);
+  return typeof parsed?.error === "string" ? parsed.error : null;
+}
+
+function referralWriteError(base: string, key: string, advice?: string): ToolResult {
+  return toolError([base, `idempotency_key: ${key}`, ...(advice ? [advice] : [])].join("\n"));
+}
+
+function referralWriteJsonSuccess(body: string, status: number, key: string): ToolResult {
+  const parsed = parseJsonValue(body);
+  if (
+    !parsed.ok ||
+    !parsed.value ||
+    typeof parsed.value !== "object" ||
+    Array.isArray(parsed.value)
+  ) {
+    return referralWriteError(
+      `Error: Received HTTP ${status} with an unreadable response body.`,
+      key,
+      RETRY_MAYBE,
+    );
+  }
+  return formatReferralJsonSuccess(body, key);
+}
+
+function referralJsonResponse(kind: ReferralToolName, result: ReferralApiResult): ToolResult {
+  if ("transportError" in result) return toolError(`Error: ${result.transportError}`);
+  if (!result.ok) return toolError(`Error: ${formatReferralError(kind, result.status, result.body)}`);
+  return formatReferralJsonSuccess(result.body);
+}
+
+async function handleReferralToolCall(
+  name: ReferralToolName,
+  args: Record<string, unknown>,
+  config: McpServerConfig,
+  fetchFn: typeof fetch,
+): Promise<ToolResult> {
+  const authHeaders = { authorization: `Bearer ${config.userKey}` };
+
+  if (name === "referral_overview") {
+    const accessError = await checkToolAccess(name, args, config, fetchFn, AbortSignal.timeout(30_000));
+    if (accessError) return accessError;
+    const result = await requestReferralApi(
+      fetchFn,
+      () => referralEndpoint(config, "/v1/mcp-scope/referral"),
+      { method: "GET", headers: authHeaders },
+    );
+    return referralJsonResponse(name, result);
+  }
+
+  if (name === "referral_earnings") {
+    const format = args.format === undefined ? "json" : args.format;
+    if (format !== "json" && format !== "csv") {
+      return toolError('Error: format must be "json" or "csv".');
+    }
+    for (const field of ["from", "to", "referee_id", "cursor"] as const) {
+      if (args[field] !== undefined && typeof args[field] !== "string") {
+        return toolError(`Error: ${field} must be a string.`);
+      }
+    }
+    if (args.limit !== undefined) {
+      if (
+        typeof args.limit !== "number" ||
+        !Number.isInteger(args.limit) ||
+        args.limit < 1 ||
+        args.limit > 1000
+      ) {
+        return toolError("Error: limit must be an integer between 1 and 1000.");
+      }
+    }
+    const accessError = await checkToolAccess(name, args, config, fetchFn, AbortSignal.timeout(30_000));
+    if (accessError) return accessError;
+
+    const result = await requestReferralApi(
+      fetchFn,
+      () => {
+        const url = new URL(referralEndpoint(config, "/v1/mcp-scope/referral/earnings"));
+        if (typeof args.from === "string") url.searchParams.set("from", args.from);
+        if (typeof args.to === "string") url.searchParams.set("to", args.to);
+        if (typeof args.referee_id === "string") url.searchParams.set("referee_id", args.referee_id);
+        if (typeof args.cursor === "string") url.searchParams.set("cursor", args.cursor);
+        if (typeof args.limit === "number") url.searchParams.set("limit", String(args.limit));
+        if (format === "csv") url.searchParams.set("format", "csv");
+        return url.toString();
+      },
+      { method: "GET", headers: authHeaders },
+    );
+    if ("transportError" in result) return toolError(`Error: ${result.transportError}`);
+    if (!result.ok) {
+      return toolError(`Error: ${formatReferralError(name, result.status, result.body)}`);
+    }
+    if (format === "csv") {
+      const nextCursor = result.headers?.get("x-next-cursor") ?? null;
+      return formatEarningsCsvSuccess(result.body, nextCursor || null);
+    }
+    return formatEarningsJsonSuccess(result.body);
+  }
+
+  if (name === "referral_set_code") {
+    if (typeof args.code !== "string" || args.code.trim() === "") {
+      return toolError("Error: code is required and must be a non-empty string.");
+    }
+    const accessError = await checkToolAccess(name, args, config, fetchFn, AbortSignal.timeout(30_000));
+    if (accessError) return accessError;
+    const result = await requestReferralApi(
+      fetchFn,
+      () => referralEndpoint(config, "/v1/mcp-scope/referral/code"),
+      {
+        method: "PUT",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ code: args.code }),
+      },
+    );
+    return referralJsonResponse(name, result);
+  }
+
+  // referral_cashout / referral_transfer: money-moving writes with idempotency keys.
+  let providedKey: string | null = null;
+  if (args.idempotency_key !== undefined && args.idempotency_key !== null) {
+    if (typeof args.idempotency_key !== "string") {
+      return toolError("Error: idempotency_key must be a non-empty string of at most 100 characters.");
+    }
+    const trimmedKey = args.idempotency_key.trim();
+    if (trimmedKey.length === 0 || trimmedKey.length > 100) {
+      return toolError("Error: idempotency_key must be a non-empty string of at most 100 characters.");
+    }
+    providedKey = trimmedKey;
+  }
+  const idempotencyKey = providedKey ?? randomUUID();
+  const amount = args.amount_toman;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) {
+    return referralWriteError(
+      "Error: amount_toman must be a positive safe integer amount in tomans.",
+      idempotencyKey,
+      NO_MONEY_MOVED,
+    );
+  }
+  const accessError = await checkToolAccess(name, args, config, fetchFn, AbortSignal.timeout(30_000));
+  if (accessError) {
+    return referralWriteError(
+      accessError.content[0]?.text ?? "Error",
+      idempotencyKey,
+      NO_MONEY_MOVED,
+    );
+  }
+
+  const path = name === "referral_cashout" ? "/cashouts" : "/transfers";
+  const result = await requestReferralApi(
+    fetchFn,
+    () => referralEndpoint(config, `/v1/mcp-scope/referral${path}`),
+    {
+      method: "POST",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ amount_toman: amount, idempotency_key: idempotencyKey }),
+    },
+  );
+  if ("transportError" in result) {
+    return referralWriteError(`Error: ${result.transportError}`, idempotencyKey, RETRY_MAYBE);
+  }
+  if (!result.ok) {
+    const base = `Error: ${formatReferralError(name, result.status, result.body)}`;
+    const code = referralErrorCode(result.body);
+    if (code === "conflict") return referralWriteError(base, idempotencyKey);
+    if (result.status >= 500 && result.status <= 599) {
+      return referralWriteError(base, idempotencyKey, RETRY_MAYBE);
+    }
+    return referralWriteError(base, idempotencyKey, NO_MONEY_MOVED);
+  }
+  return referralWriteJsonSuccess(result.body, result.status, idempotencyKey);
+}
+
 const PHONE_RE = /^09\d{9}$/;
 // Same pattern the API enforces on POST /v1/otp/verify.
 const CODE_RE = /^\d{6}$/;
+
+async function checkToolAccess(
+  name: string,
+  args: Record<string, unknown>,
+  config: McpServerConfig,
+  fetchFn: typeof fetch,
+  signal?: AbortSignal,
+): Promise<ToolResult | null> {
+  const needsWrite = WRITE_TOOLS.includes(name);
+  const needsBilling = BILLING_TOOLS.includes(name);
+  const needsUserKey = USER_KEY_TOOLS.includes(name);
+
+  if (!needsWrite && !needsBilling && !needsUserKey) return null;
+
+  const projectId = typeof args.project_id === "string" ? args.project_id : undefined;
+  const verification = await verifyUserKeyScopes(config, fetchFn, projectId, signal);
+
+  if (!verification.ok) {
+    return toolError(
+      `❌ Could not verify this MCP connection's user_key scopes: ${verification.reason}\nConfigure a valid user_key (OTPY_USER_KEY / --user-key), obtained from the "Integration" page at https://dash.otpy.ir/integrate.`,
+    );
+  }
+
+  if (!verification.scopes.enabled) {
+    return toolError(
+      `❌ No valid user_key is configured for this MCP connection.\nThis tool requires a user_key with the required scope. Create one on the "Integration" page at https://dash.otpy.ir/integrate and set OTPY_USER_KEY (or --user-key).`,
+    );
+  }
+
+  if (needsWrite && !verification.scopes.write) {
+    return toolError(
+      `❌ This MCP connection's user_key does not have the 'write' scope.\nWrite actions (sending test OTPs, creating/modifying keys) require a user_key with write enabled. Configure this on the "Integration" page at https://dash.otpy.ir/integrate.`,
+    );
+  }
+
+  if (needsBilling && !verification.scopes.billing) {
+    return toolError(
+      `❌ This MCP connection's user_key does not have the 'billing' scope.\nBilling-related reads (balance, API key listing) require a user_key with billing enabled. Configure this on the "Integration" page at https://dash.otpy.ir/integrate.`,
+    );
+  }
+
+  if (projectId && verification.projectAllowed === false) {
+    return toolError(
+      `❌ This MCP connection's user_key is not granted access to project ${projectId}.\nEither omit project_id, or grant this user_key access to that project on the "Integration" page at https://dash.otpy.ir/integrate.`,
+    );
+  }
+
+  return null;
+}
 
 export async function handleToolCall(
   name: string,
@@ -385,44 +950,15 @@ export async function handleToolCall(
   config: McpServerConfig,
   fetchFn: typeof fetch = globalThis.fetch,
 ): Promise<ToolResult> {
-  const needsWrite = WRITE_TOOLS.includes(name);
-  const needsBilling = BILLING_TOOLS.includes(name);
-  const needsUserKey = USER_KEY_TOOLS.includes(name);
+  const confirmationWarning = referralConfirmWarning(name, args);
+  if (confirmationWarning) return confirmationWarning;
 
-  if (needsWrite || needsBilling || needsUserKey) {
-    const projectId = typeof args.project_id === "string" ? args.project_id : undefined;
-    const verification = await verifyUserKeyScopes(config, fetchFn, projectId);
-
-    if (!verification.ok) {
-      return toolError(
-        `❌ Could not verify this MCP connection's user_key scopes: ${verification.reason}\nConfigure a valid user_key (OTPY_USER_KEY / --user-key), obtained from the "Integration" page at https://dash.otpy.ir/integrate.`,
-      );
-    }
-
-    if (!verification.scopes.enabled) {
-      return toolError(
-        `❌ No valid user_key is configured for this MCP connection.\nThis tool requires a user_key with the required scope. Create one on the "Integration" page at https://dash.otpy.ir/integrate and set OTPY_USER_KEY (or --user-key).`,
-      );
-    }
-
-    if (needsWrite && !verification.scopes.write) {
-      return toolError(
-        `❌ This MCP connection's user_key does not have the 'write' scope.\nWrite actions (sending test OTPs, creating/modifying keys) require a user_key with write enabled. Configure this on the "Integration" page at https://dash.otpy.ir/integrate.`,
-      );
-    }
-
-    if (needsBilling && !verification.scopes.billing) {
-      return toolError(
-        `❌ This MCP connection's user_key does not have the 'billing' scope.\nBilling-related reads (balance, API key listing) require a user_key with billing enabled. Configure this on the "Integration" page at https://dash.otpy.ir/integrate.`,
-      );
-    }
-
-    if (projectId && verification.projectAllowed === false) {
-      return toolError(
-        `❌ This MCP connection's user_key is not granted access to project ${projectId}.\nEither omit project_id, or grant this user_key access to that project on the "Integration" page at https://dash.otpy.ir/integrate.`,
-      );
-    }
+  if (isReferralTool(name)) {
+    return handleReferralToolCall(name, args, config, fetchFn);
   }
+
+  const accessError = await checkToolAccess(name, args, config, fetchFn);
+  if (accessError) return accessError;
 
   if (name === "get_usage") {
     const missingKey = requireApiKey(config);

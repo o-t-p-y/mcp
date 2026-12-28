@@ -10,6 +10,7 @@ The server exposes OTPy tools over MCP stdio:
 - **Project read tools** (enabled user key): `list_projects`, `list_otp_messages`
 - **Billing tools** (user key with `billing` scope): `get_balance`, `list_api_keys`, `list_transactions`
 - **Write tools** (user key with `write` scope): `send_test_otp`, `verify_test_otp`, `create_api_key`
+- **Referral tools** (user key; `billing` for reads, `write` + `billing` for writes): `referral_overview`, `referral_earnings`, `referral_set_code`, `referral_cashout`, `referral_transfer`
 
 All scope checks are verified live against the OTPy API on every call — there is no client-side override.
 

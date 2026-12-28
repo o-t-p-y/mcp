@@ -8,8 +8,8 @@ Each user key has exactly two independently toggleable scopes, plus a derived fl
 
 | Scope | Grants |
 |---|---|
-| `write` | `send_test_otp`, `verify_test_otp`, `create_api_key` |
-| `billing` | `get_balance`, `list_api_keys` |
+| `write` | `send_test_otp`, `verify_test_otp`, `create_api_key`; `referral_set_code`, `referral_cashout`, `referral_transfer` (the referral writes also require `billing`) |
+| `billing` | `get_balance`, `list_api_keys`, `list_transactions`, `referral_overview`, `referral_earnings` (the referral writes also require `write`) |
 | `root` (derived: `write AND billing`) | Everything above — shorthand only, never a separate grant |
 
 There is no third, separately-grantable permission. `root` is always computed, never stored or set directly.
@@ -32,6 +32,8 @@ A user key can optionally be restricted to specific projects (`user_project_gran
 - **One or more grant rows** → restricted to exactly those project IDs.
 
 Whenever a tool call includes `project_id`, the server checks the grant alongside the scope check (same live request) and denies the call if the key isn't granted that project.
+
+Referral tools (`referral_*`) do not take `project_id`. The referral API refuses any user key that has project grant rows (even if its scopes are sufficient); the MCP server maps that refusal to a clear `forbidden` error.
 
 ## Role enforcement (SQL)
 
