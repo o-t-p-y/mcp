@@ -115,7 +115,7 @@ A user key can optionally be restricted to specific projects (`user_project_gran
  | `verify_test_otp` | `write` | Verify a test OTP code |
  | `create_api_key` | `write` | Create a new API key with custom limits |
  | `referral_overview` | `billing` | Referral code, percent, fee/minimum, balances, referee count, and cash-outs (exactly what the API returns) |
- | `referral_earnings` | `billing` | Signed referral earnings as JSON or spreadsheet-safe CSV, with cursor paging |
+ | `referral_earnings` | `billing` | Signed referral earnings as JSON or CSV, with cursor paging |
  | `referral_set_code` | `write` + `billing` | Change the referral code once, permanently (requires `confirm: true`) |
  | `referral_cashout` | `write` + `billing` | Request a cash-out to the bank account saved on the dashboard (requires `confirm: true`) |
  | `referral_transfer` | `write` + `billing` | Transfer referral balance to the main wallet (requires `confirm: true`) |
@@ -126,8 +126,8 @@ A user key can optionally be restricted to specific projects (`user_project_gran
 
  - `referral_set_code`, `referral_cashout`, and `referral_transfer` require `confirm: true`; without it they make no API call and return a warning. Changing the referral code is permanent after one change and invalidates old code/links.
  - Current fee, minimum cash-out, and percent are shown by `referral_overview` and the dashboard; no rate or minimum is hard-coded in the server. Cash-out pays to the شبا saved in the dashboard «کسب درآمد» page; bank-account setup is dashboard-only.
- - `referral_cashout` and `referral_transfer` accept an optional `idempotency_key` (a UUID is generated if omitted), always return the key used (including on API errors and timeouts), and must be retried with the same key because the first request may have gone through. They never retry automatically.
- - `referral_earnings` passes signed toman amounts through (clawbacks are negative; balances may be negative). CSV has a header row, proper escaping, formula-safe cells, and a cursor paging notice in both JSON and CSV; follow the cursor instead of truncating.
+ - `referral_cashout` and `referral_transfer` accept an optional `idempotency_key` (a UUID is generated if omitted) and always return the key used, even on errors/timeouts. Retry advice matches the outcome: transport errors, timeouts, HTTP 5xx, or unreadable success bodies say the first request may have gone through and to retry with the same key; `conflict` says to use a new key for a different request and check `referral_overview`; other 4xx errors and failed local scope checks say no money was moved. They never retry automatically.
+ - `referral_earnings` passes signed toman amounts through (clawbacks are negative; balances may be negative). CSV is passed through from the API unchanged; both JSON and CSV include a cursor paging notice when more pages exist — follow the cursor instead of truncating.
 
 Integration snippets always read `OTPY_API_KEY` from the runtime environment; the MCP server never embeds the configured raw API key in generated code.
 

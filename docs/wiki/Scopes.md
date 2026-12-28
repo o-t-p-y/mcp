@@ -31,7 +31,7 @@ A user key can optionally be restricted to specific projects (`user_project_gran
 - **Zero grant rows** → unrestricted: the key can act on any project its owner can reach.
 - **One or more grant rows** → restricted to exactly those project IDs.
 
- Whenever a tool call includes `project_id`, the server checks the grant alongside the scope check (same live request) and denies the call if the key isn't granted that project.
+Whenever a tool call includes `project_id`, the server checks the grant alongside the scope check (same live request) and denies the call if the key isn't granted that project.
 
 Referral tools (`referral_*`) do not take `project_id`. The referral API refuses any user key that has project grant rows (even if its scopes are sufficient); the MCP server maps that refusal to a clear `forbidden` error.
 

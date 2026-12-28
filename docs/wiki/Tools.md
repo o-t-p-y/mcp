@@ -112,7 +112,7 @@ List signed referral earnings with cursor paging.
 
 - **Input:** `from?`, `to?` (`YYYY-MM-DD`; pass both together), `referee_id?`, `cursor?`, `limit?` (1–1000, default 50), `format?` (`json` | `csv`, default `json`)
 - **Calls:** `GET /v1/mcp-scope/referral/earnings` (sends `format=csv` for CSV)
-- **Output:** signed toman amounts (clawbacks negative; balances may be negative). CSV includes a header row, proper escaping, spreadsheet-safe cells (`=`, `+`, `-`, `@` prefixed unless the cell is a plain number), and a paging notice. If more pages exist, both formats say so and include the next cursor; follow it instead of truncating.
+- **Output:** signed toman amounts (clawbacks negative; balances may be negative). CSV is passed through from the API unchanged and includes a paging notice when more pages exist. If more pages exist, both formats say so and include the next cursor; follow it instead of truncating.
 - **Auth:** `OTPY_USER_KEY` with `billing`; project-restricted keys refused
 
 ### `referral_set_code`
@@ -132,7 +132,7 @@ Request a cash-out from the referral balance to the bank account (شبا) saved 
 - **Input:** `amount_toman` (required; positive safe integer), `confirm` (required; must be `true`), `idempotency_key?` (up to 100 characters; a UUID is generated if omitted)
 - **Calls:** `POST /v1/mcp-scope/referral/cashouts` with `{ amount_toman, idempotency_key }`
 - **Warning:** without `confirm: true`, no API call is made and a warning explains that money would move and a fee applies; read the current fee and minimum with `referral_overview` or the dashboard (no rate/minimum is hard-coded).
-- **Output:** API result plus `idempotency_key` used. Bank-account setup is dashboard-only (no tool); when the API returns `iban_required`, add the شبا in the dashboard «کسب درآمد» page. On API errors or timeouts the key is still returned with advice to retry using the same key because the first request may have gone through; the tool never retries automatically.
+- **Output:** API result plus `idempotency_key` used. Bank-account setup is dashboard-only (no tool); when the API returns `iban_required`, add the شبا in the dashboard «کسب درآمد» page. The key is always returned, with outcome-matched advice: transport errors, timeouts, HTTP 5xx, or unreadable success bodies say the first request may have gone through and to retry with the same key; `conflict` says to use a new key for a different request and check `referral_overview`; other 4xx errors and failed local scope checks say no money was moved. The tool never retries automatically.
 - **Auth:** `OTPY_USER_KEY` with `write` + `billing`; project-restricted keys refused
 
 ### `referral_transfer`
@@ -142,7 +142,7 @@ Transfer from the referral balance to the main wallet.
 - **Input:** `amount_toman` (required; positive safe integer), `confirm` (required; must be `true`), `idempotency_key?` (up to 100 characters; a UUID is generated if omitted)
 - **Calls:** `POST /v1/mcp-scope/referral/transfers` with `{ amount_toman, idempotency_key }`
 - **Warning:** without `confirm: true`, no API call is made and a warning explains that money would move to the main wallet and a fee applies; read the current fee with `referral_overview` or the dashboard (no rate is hard-coded).
-- **Output:** API result plus `idempotency_key` used; API errors and timeouts still return the key and tell the caller to retry with the same key (never retried automatically).
+- **Output:** API result plus `idempotency_key` used; API errors and timeouts still return the key with outcome-matched retry advice (transport/timeout/5xx/unreadable → retry with the same key; `conflict` → new key and check `referral_overview`; other 4xx/scope failure → no money was moved). Never retried automatically.
 - **Auth:** `OTPY_USER_KEY` with `write` + `billing`; project-restricted keys refused
 
 ## Error behavior

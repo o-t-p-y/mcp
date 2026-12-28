@@ -245,7 +245,7 @@ export const TOOLS = [
   {
     name: "referral_earnings",
     description:
-      "List your signed referral earnings (clawbacks are negative; amounts are in tomans). Requires a user_key with the 'billing' scope, verified live against the OTPy API; user keys limited to specific projects are refused. Optional from/to (YYYY-MM-DD, pass both together), referee_id (exact referee user ID), cursor, limit (1-1000; default 50), and format ('json' or 'csv'). CSV has a header row, proper escaping, and spreadsheet-safe cells. If more pages exist, the result says so and includes the next cursor in both formats; follow the cursor until no next cursor is returned instead of truncating.",
+      "List your signed referral earnings (clawbacks are negative; amounts are in tomans). Requires a user_key with the 'billing' scope, verified live against the OTPy API; user keys limited to specific projects are refused. Optional from/to (YYYY-MM-DD, pass both together), referee_id (exact referee user ID), cursor, limit (1-1000; default 50), and format ('json' or 'csv'). CSV is passed through from the API unchanged. If more pages exist, the result says so and includes the next cursor in both formats; follow the cursor until no next cursor is returned instead of truncating.",
     inputSchema: {
       type: "object",
       properties: {
@@ -362,6 +362,7 @@ export async function verifyUserKeyScopes(
   config: McpServerConfig,
   fetchFn: typeof fetch = globalThis.fetch,
   projectId?: string,
+  signal?: AbortSignal,
 ): Promise<ScopeVerification> {
   if (!config.userKey) {
     return {
@@ -375,9 +376,13 @@ export async function verifyUserKeyScopes(
     const url = new URL(`${config.baseUrl}/v1/user-keys/self`);
     if (projectId) url.searchParams.set("project_id", projectId);
 
-    const res = await fetchFn(url.toString(), {
+    const fetchPromise = fetchFn(url.toString(), {
       headers: { authorization: `Bearer ${config.userKey}` },
+      ...(signal ? { signal } : {}),
     });
+    const res = signal
+      ? await awaitWithAbort(Promise.resolve(fetchPromise), signal)
+      : await fetchPromise;
 
     if (res.status === 401) {
       return { ok: false, reason: "The configured user_key was rejected (invalid, unknown, or revoked)." };
@@ -386,7 +391,10 @@ export async function verifyUserKeyScopes(
       return { ok: false, reason: `Scope verification request failed with status ${res.status}.` };
     }
 
-    const data = (await res.json()) as {
+    const bodyPromise = res.json();
+    const data = (signal
+      ? await awaitWithAbort(Promise.resolve(bodyPromise), signal)
+      : await bodyPromise) as {
       write?: unknown;
       billing?: unknown;
       root?: unknown;
@@ -509,83 +517,32 @@ function referralConfirmWarning(name: string, args: Record<string, unknown>): To
   );
 }
 
-function isPlainCsvNumber(value: string): boolean {
-  return /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value);
-}
-
-/** Spreadsheet formula neutralisation: cells starting with = + - @ get a leading
- *  apostrophe unless the whole cell is a plain number (e.g. a negative clawback). */
-function neutralizeCsvCell(value: string): string {
-  return /^[=+\-@]/.test(value) && !isPlainCsvNumber(value) ? `'${value}` : value;
-}
-
-function encodeCsvCell(value: string): string {
-  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
-}
-
-function parseCsvRows(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          cell += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        cell += ch;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ",") {
-      row.push(cell);
-      cell = "";
-    } else if (ch === "\n") {
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-    } else if (ch === "\r") {
-      if (text[i + 1] === "\n") i++;
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-    } else {
-      cell += ch;
-    }
-  }
-  if (cell !== "" || row.length > 0) {
-    row.push(cell);
-    rows.push(row);
-  }
-  return rows;
-}
-
-function sanitizeReferralCsv(text: string): string {
-  const rows = parseCsvRows(text);
-  if (rows.length === 0) return text;
-  const out = rows
-    .map((cells) => cells.map((cell) => encodeCsvCell(neutralizeCsvCell(cell))).join(","))
-    .join("\n");
-  return `${out}\n`;
-}
-
 type ReferralApiResult =
   | { ok: boolean; status: number; body: string; headers: Headers | null }
   | { transportError: string };
 
 function referralEndpoint(config: McpServerConfig, path: string): string {
   return new URL(`${config.baseUrl.replace(/\/+$/, "")}${path}`).toString();
+}
+
+/** AbortSignal.timeout only rejects fetch implementations that honor the signal; race
+ *  both response headers and body reading against the same signal explicitly. */
+async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw signal.reason ?? new Error("The operation timed out");
+  return await new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("The operation timed out"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 async function requestReferralApi(
@@ -601,9 +558,10 @@ async function requestReferralApi(
       transportError: `Invalid OTPy base URL (check OTPY_BASE_URL / --base-url): ${String(err)}`,
     };
   }
+  const signal = AbortSignal.timeout(30_000);
   try {
-    const res = await fetchFn(target, init);
-    const body = await res.text();
+    const res = await awaitWithAbort(Promise.resolve(fetchFn(target, { ...init, signal })), signal);
+    const body = await awaitWithAbort(Promise.resolve(res.text()), signal);
     return { ok: res.ok, status: res.status, body, headers: res.headers ?? null };
   } catch (err) {
     return { transportError: `Network error or timeout: ${String(err)}` };
@@ -676,7 +634,7 @@ function mapReferralErrorCode(kind: ReferralToolName, code: string): string | nu
     case "bad_transfer_input":
       return "Invalid transfer input; amount_toman must be a positive safe integer and idempotency_key must be at most 100 characters.";
     case "conflict":
-      return "This idempotency_key was already used with different parameters. Use a new idempotency_key for a different request.";
+      return "This idempotency_key was already used with different parameters. Use a new idempotency_key for a different request. Check referral_overview to see whether the original request was recorded.";
     default:
       return null;
   }
@@ -745,23 +703,46 @@ function formatEarningsJsonSuccess(body: string): ToolResult {
 }
 
 function formatEarningsCsvSuccess(body: string, nextCursor: string | null): ToolResult {
-  const csv = sanitizeReferralCsv(body);
-  if (!nextCursor) return { content: [{ type: "text", text: csv }] };
+  if (!nextCursor) return { content: [{ type: "text", text: body }] };
+  const separator = body.endsWith("\n") ? "\n" : "\n\n";
   return {
     content: [
       {
         type: "text",
-        text: `${csv.replace(/\n+$/, "")}\n\n${pagingNotice(nextCursor)}`,
+        text: `${body}${separator}${pagingNotice(nextCursor)}`,
       },
     ],
   };
 }
 
-function withReferralIdempotencyNote(result: ToolResult, key: string): ToolResult {
-  const base = result.content[0]?.text ?? "Error";
-  return toolError(
-    `${base}\nidempotency_key: ${key}\nRetry with the same idempotency_key; the first request may have gone through. Do not retry with a new key for this request.`,
-  );
+const RETRY_MAYBE =
+  "The first request may have gone through. Retry with the same idempotency_key.";
+const NO_MONEY_MOVED = "No money was moved.";
+
+function referralErrorCode(body: string): string | null {
+  const parsed = parseJsonObject(body);
+  return typeof parsed?.error === "string" ? parsed.error : null;
+}
+
+function referralWriteError(base: string, key: string, advice?: string): ToolResult {
+  return toolError([base, `idempotency_key: ${key}`, ...(advice ? [advice] : [])].join("\n"));
+}
+
+function referralWriteJsonSuccess(body: string, status: number, key: string): ToolResult {
+  const parsed = parseJsonValue(body);
+  if (
+    !parsed.ok ||
+    !parsed.value ||
+    typeof parsed.value !== "object" ||
+    Array.isArray(parsed.value)
+  ) {
+    return referralWriteError(
+      `Error: Received HTTP ${status} with an unreadable response body.`,
+      key,
+      RETRY_MAYBE,
+    );
+  }
+  return formatReferralJsonSuccess(body, key);
 }
 
 function referralJsonResponse(kind: ReferralToolName, result: ReferralApiResult): ToolResult {
@@ -779,7 +760,7 @@ async function handleReferralToolCall(
   const authHeaders = { authorization: `Bearer ${config.userKey}` };
 
   if (name === "referral_overview") {
-    const accessError = await checkToolAccess(name, args, config, fetchFn);
+    const accessError = await checkToolAccess(name, args, config, fetchFn, AbortSignal.timeout(30_000));
     if (accessError) return accessError;
     const result = await requestReferralApi(
       fetchFn,
@@ -809,7 +790,7 @@ async function handleReferralToolCall(
         return toolError("Error: limit must be an integer between 1 and 1000.");
       }
     }
-    const accessError = await checkToolAccess(name, args, config, fetchFn);
+    const accessError = await checkToolAccess(name, args, config, fetchFn, AbortSignal.timeout(30_000));
     if (accessError) return accessError;
 
     const result = await requestReferralApi(
@@ -841,7 +822,7 @@ async function handleReferralToolCall(
     if (typeof args.code !== "string" || args.code.trim() === "") {
       return toolError("Error: code is required and must be a non-empty string.");
     }
-    const accessError = await checkToolAccess(name, args, config, fetchFn);
+    const accessError = await checkToolAccess(name, args, config, fetchFn, AbortSignal.timeout(30_000));
     if (accessError) return accessError;
     const result = await requestReferralApi(
       fetchFn,
@@ -856,10 +837,6 @@ async function handleReferralToolCall(
   }
 
   // referral_cashout / referral_transfer: money-moving writes with idempotency keys.
-  const amount = args.amount_toman;
-  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) {
-    return toolError("Error: amount_toman must be a positive safe integer amount in tomans.");
-  }
   let providedKey: string | null = null;
   if (args.idempotency_key !== undefined && args.idempotency_key !== null) {
     if (typeof args.idempotency_key !== "string") {
@@ -872,8 +849,22 @@ async function handleReferralToolCall(
     providedKey = trimmedKey;
   }
   const idempotencyKey = providedKey ?? randomUUID();
-  const accessError = await checkToolAccess(name, args, config, fetchFn);
-  if (accessError) return withReferralIdempotencyNote(accessError, idempotencyKey);
+  const amount = args.amount_toman;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) {
+    return referralWriteError(
+      "Error: amount_toman must be a positive safe integer amount in tomans.",
+      idempotencyKey,
+      NO_MONEY_MOVED,
+    );
+  }
+  const accessError = await checkToolAccess(name, args, config, fetchFn, AbortSignal.timeout(30_000));
+  if (accessError) {
+    return referralWriteError(
+      accessError.content[0]?.text ?? "Error",
+      idempotencyKey,
+      NO_MONEY_MOVED,
+    );
+  }
 
   const path = name === "referral_cashout" ? "/cashouts" : "/transfers";
   const result = await requestReferralApi(
@@ -886,15 +877,18 @@ async function handleReferralToolCall(
     },
   );
   if ("transportError" in result) {
-    return withReferralIdempotencyNote(toolError(`Error: ${result.transportError}`), idempotencyKey);
+    return referralWriteError(`Error: ${result.transportError}`, idempotencyKey, RETRY_MAYBE);
   }
   if (!result.ok) {
-    return withReferralIdempotencyNote(
-      toolError(`Error: ${formatReferralError(name, result.status, result.body)}`),
-      idempotencyKey,
-    );
+    const base = `Error: ${formatReferralError(name, result.status, result.body)}`;
+    const code = referralErrorCode(result.body);
+    if (code === "conflict") return referralWriteError(base, idempotencyKey);
+    if (result.status >= 500 && result.status <= 599) {
+      return referralWriteError(base, idempotencyKey, RETRY_MAYBE);
+    }
+    return referralWriteError(base, idempotencyKey, NO_MONEY_MOVED);
   }
-  return formatReferralJsonSuccess(result.body, idempotencyKey);
+  return referralWriteJsonSuccess(result.body, result.status, idempotencyKey);
 }
 
 const PHONE_RE = /^09\d{9}$/;
@@ -906,6 +900,7 @@ async function checkToolAccess(
   args: Record<string, unknown>,
   config: McpServerConfig,
   fetchFn: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<ToolResult | null> {
   const needsWrite = WRITE_TOOLS.includes(name);
   const needsBilling = BILLING_TOOLS.includes(name);
@@ -914,7 +909,7 @@ async function checkToolAccess(
   if (!needsWrite && !needsBilling && !needsUserKey) return null;
 
   const projectId = typeof args.project_id === "string" ? args.project_id : undefined;
-  const verification = await verifyUserKeyScopes(config, fetchFn, projectId);
+  const verification = await verifyUserKeyScopes(config, fetchFn, projectId, signal);
 
   if (!verification.ok) {
     return toolError(

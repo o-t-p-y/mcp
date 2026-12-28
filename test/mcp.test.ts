@@ -715,6 +715,7 @@ describe("otpy mcp server", () => {
       expect((init as RequestInit).method).toBe("GET");
       expect((init as RequestInit).headers).toEqual({ authorization: "Bearer test_user_key" });
       expect((init as RequestInit).body).toBeUndefined();
+      expect((init as RequestInit).signal).toBeInstanceOf(AbortSignal);
     });
 
     it("referral_earnings sends the API query parameters and passes signed amounts through in JSON", async () => {
@@ -784,18 +785,14 @@ describe("otpy mcp server", () => {
       expect(parsed.notice).toContain("next-page-1");
     });
 
-    it("referral_earnings CSV has a header, proper quoting, formula neutralisation, numeric exceptions and paging notice", async () => {
-      const header =
-        "id,created_at,source,direction,amount_toman,base_toman,percent,referee_id,balance_after_toman";
+    it("referral_earnings passes the API CSV through unchanged and appends the paging notice", async () => {
       const csvBody = [
-        header,
-        '1,2026-12-21T10:00:00.000Z,=SUM(A1),1,-500,1000,10,"a,b",-50',
-        '2,2026-12-21T09:00:00.000Z,+cmd,1,100,1000,10,"say ""hi""",-50',
-        "3,2026-12-21T08:00:00.000Z,-2+3,1,100,1000,10,@mention,-50",
-        "4,2026-12-21T07:00:00.000Z,commission.topup,1,+250,1000,10,plain,+50",
-      ].join("\n");
+        "id,created_at,source,direction,amount_toman,base_toman,percent,referee_id,balance_after_toman",
+        '1,2026-12-21T10:00:00.000Z,commission.topup,1,-500,1000,10,"a,b",-50',
+        "2,2026-12-21T09:00:00.000Z,clawback,-1,-100,2000,10,plain,-50",
+      ].join("\n") + "\n";
       const fetchFn = scopedFetch({}, () =>
-        new Response(`${csvBody}\n`, {
+        new Response(csvBody, {
           status: 200,
           headers: { "content-type": "text/csv; charset=utf-8", "x-next-cursor": "next-csv-2" },
         }),
@@ -810,17 +807,8 @@ describe("otpy mcp server", () => {
 
       expect(res.isError).toBeFalsy();
       const text = res.content[0]?.text ?? "";
-      const lines = text.split("\n");
-      expect(lines[0]).toBe(header);
-      expect(text).toContain("'=SUM(A1)");
-      expect(text).toContain("'+cmd");
-      expect(text).toContain("'-2+3");
-      expect(text).toContain("'@mention");
-      expect(text).toContain(",-500,");
-      expect(text).not.toContain("'-500");
-      expect(text).toContain('"a,b"');
-      expect(text).toContain('"say ""hi"""');
-      expect(text).toContain(",+250,");
+      expect(text.slice(0, csvBody.length)).toBe(csvBody);
+      expect(text).not.toContain("'");
       expect(text).toContain("More pages are available");
       expect(text).toContain("next-csv-2");
       expect(text).toContain('cursor="next-csv-2"');
@@ -834,6 +822,8 @@ describe("otpy mcp server", () => {
       expect(parsedUrl.searchParams.get("to")).toBe("2026-12-21");
       expect((init as RequestInit).method).toBe("GET");
       expect((init as RequestInit).headers).toEqual({ authorization: "Bearer test_user_key" });
+      expect((init as RequestInit).body).toBeUndefined();
+      expect((init as RequestInit).signal).toBeInstanceOf(AbortSignal);
     });
 
     it("referral_earnings rejects bad local format/limit before calling the API", async () => {
@@ -1004,8 +994,8 @@ describe("otpy mcp server", () => {
       expect(referralActionCalls(errorFetch)).toHaveLength(1);
       expect(errorFetch.mock.calls).toHaveLength(2);
       expect(failed.content[0]?.text).toContain("retry-key-1");
-      expect(failed.content[0]?.text).toContain("same idempotency_key");
-      expect(failed.content[0]?.text).toContain("first request may have gone through");
+      expect(failed.content[0]?.text).toContain("No money was moved.");
+      expect(failed.content[0]?.text).not.toContain("first request may have gone through");
 
       const retryFetch = scopedFetch({}, () => jsonResponse({ id: "cash-1", status: "pending", replayed: true }));
       const retried = await handleToolCall(
@@ -1077,7 +1067,7 @@ describe("otpy mcp server", () => {
       }
     });
 
-    it("referral_cashout maps every documented API error code and always returns the idempotency key with retry guidance", async () => {
+    it("referral_cashout maps every documented API error code with outcome-matched retry guidance", async () => {
       const cases: Array<[number, string, RegExp]> = [
         [400, "bad_cashout_input", /Invalid cash-out input/],
         [400, "invalid", /Invalid request/],
@@ -1112,17 +1102,49 @@ describe("otpy mcp server", () => {
         expect(text).toMatch(message);
         expect(text).toContain(code);
         expect(text).toContain("err-key-1");
-        expect(text).toContain("same idempotency_key");
-        expect(text).toContain("first request may have gone through");
+        if (code === "conflict") {
+          expect(text).toContain("Use a new idempotency_key for a different request");
+          expect(text).toContain("referral_overview");
+          expect(text).not.toContain("first request may have gone through");
+          expect(text).not.toContain("No money was moved.");
+        } else if (status >= 500 && status <= 599) {
+          expect(text).toContain(
+            "The first request may have gone through. Retry with the same idempotency_key.",
+          );
+          expect(text).not.toContain("No money was moved.");
+        } else {
+          expect(text).toContain("No money was moved.");
+          expect(text).not.toContain("first request may have gone through");
+        }
         expect(referralActionCalls(fetchFn)).toHaveLength(1);
         expect(fetchFn.mock.calls).toHaveLength(2);
       }
     });
 
-    it("referral_cashout and transfer return the idempotency key on timeout/network errors without retrying", async () => {
+    it("failed local scope check on a write returns the key and says no money was moved", async () => {
+      const fetchFn = scopedFetch({ write: true, billing: false });
+      const res = await handleToolCall(
+        "referral_cashout",
+        { amount_toman: 1000, confirm: true, idempotency_key: "scope-key-1" },
+        baseConfig,
+        fetchFn as unknown as typeof fetch,
+      );
+      expect(res.isError).toBe(true);
+      const text = res.content[0]?.text ?? "";
+      expect(text).toContain("billing");
+      expect(text).toContain("scope-key-1");
+      expect(text).toContain("No money was moved.");
+      expect(text).not.toContain("first request may have gone through");
+      expect(referralActionCalls(fetchFn)).toHaveLength(0);
+      expect(fetchFn.mock.calls).toHaveLength(1);
+    });
+
+    it("referral requests pass AbortSignal.timeout and write timeouts return the key with may-have-gone-through advice", async () => {
       for (const tool of ["referral_cashout", "referral_transfer"] as const) {
-        const fetchFn = scopedFetch({}, () => {
-          throw new Error("The operation was aborted due to timeout");
+        let actionSignal: AbortSignal | undefined;
+        const fetchFn = scopedFetch({}, (_url, init) => {
+          actionSignal = init.signal ?? undefined;
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
         });
         const res = await handleToolCall(
           tool,
@@ -1131,13 +1153,87 @@ describe("otpy mcp server", () => {
           fetchFn as unknown as typeof fetch,
         );
         expect(res.isError).toBe(true);
+        expect(actionSignal).toBeInstanceOf(AbortSignal);
         const text = res.content[0]?.text ?? "";
         expect(text).toMatch(/Network error or timeout/);
         expect(text).toContain("timeout-key-1");
-        expect(text).toContain("same idempotency_key");
-        expect(text).toContain("first request may have gone through");
+        expect(text).toContain(
+          "The first request may have gone through. Retry with the same idempotency_key.",
+        );
+        expect(text).not.toContain("No money was moved.");
         expect(referralActionCalls(fetchFn)).toHaveLength(1);
         expect(fetchFn.mock.calls).toHaveLength(2);
+      }
+    });
+
+    it("aborted referral write without a supplied key returns the generated key and may-have-gone-through advice", async () => {
+      let sentKey: string | undefined;
+      const fetchFn = scopedFetch({}, (_url, init) => {
+        sentKey = (JSON.parse(String(init.body)) as { idempotency_key: string }).idempotency_key;
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      });
+      const res = await handleToolCall(
+        "referral_cashout",
+        { amount_toman: 1000, confirm: true },
+        baseConfig,
+        fetchFn as unknown as typeof fetch,
+      );
+      expect(res.isError).toBe(true);
+      expect(sentKey).toMatch(/^[0-9a-f-]{36}$/);
+      const text = res.content[0]?.text ?? "";
+      expect(text).toContain(`idempotency_key: ${sentKey}`);
+      expect(text).toContain(
+        "The first request may have gone through. Retry with the same idempotency_key.",
+      );
+      expect(text).not.toContain("No money was moved.");
+    });
+
+    it("body-read aborts on cash-out/transfer also return the key with may-have-gone-through advice", async () => {
+      for (const tool of ["referral_cashout", "referral_transfer"] as const) {
+        let actionSignal: AbortSignal | undefined;
+        const fetchFn = scopedFetch({}, (_url, init) => {
+          actionSignal = init.signal ?? undefined;
+          return {
+            text: async () => {
+              throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+            },
+          } as unknown as Response;
+        });
+        const res = await handleToolCall(
+          tool,
+          { amount_toman: 1000, confirm: true, idempotency_key: "body-abort-key" },
+          baseConfig,
+          fetchFn as unknown as typeof fetch,
+        );
+        expect(res.isError).toBe(true);
+        expect(actionSignal).toBeInstanceOf(AbortSignal);
+        const text = res.content[0]?.text ?? "";
+        expect(text).toMatch(/Network error or timeout/);
+        expect(text).toContain("body-abort-key");
+        expect(text).toContain(
+          "The first request may have gone through. Retry with the same idempotency_key.",
+        );
+        expect(text).not.toContain("No money was moved.");
+      }
+    });
+
+    it("unreadable 2xx bodies on cash-out/transfer return the key with may-have-gone-through advice", async () => {
+      for (const tool of ["referral_cashout", "referral_transfer"] as const) {
+        const fetchFn = scopedFetch({}, () => new Response("not-json", { status: 200 }));
+        const res = await handleToolCall(
+          tool,
+          { amount_toman: 1000, confirm: true, idempotency_key: "unreadable-key" },
+          baseConfig,
+          fetchFn as unknown as typeof fetch,
+        );
+        expect(res.isError).toBe(true);
+        const text = res.content[0]?.text ?? "";
+        expect(text).toContain("unreadable response body");
+        expect(text).toContain("unreadable-key");
+        expect(text).toContain(
+          "The first request may have gone through. Retry with the same idempotency_key.",
+        );
+        expect(text).not.toContain("No money was moved.");
       }
     });
 
@@ -1195,9 +1291,21 @@ describe("otpy mcp server", () => {
           fetchFn as unknown as typeof fetch,
         );
         expect(res.isError).toBe(true);
-        expect(res.content[0]?.text).toMatch(message);
-        expect(res.content[0]?.text).toContain(code);
-        expect(res.content[0]?.text).toContain("tr-err");
+        const text = res.content[0]?.text ?? "";
+        expect(text).toMatch(message);
+        expect(text).toContain(code);
+        expect(text).toContain("tr-err");
+        if (code === "conflict") {
+          expect(text).toContain("Use a new idempotency_key for a different request");
+          expect(text).toContain("referral_overview");
+          expect(text).not.toContain("first request may have gone through");
+        } else if (status >= 500 && status <= 599) {
+          expect(text).toContain(
+            "The first request may have gone through. Retry with the same idempotency_key.",
+          );
+        } else {
+          expect(text).toContain("No money was moved.");
+        }
       }
     });
 
