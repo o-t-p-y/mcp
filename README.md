@@ -9,7 +9,7 @@ This server can use up to two different OTPy credentials, each for a different p
 | Credential | Env var / flag | What it's for |
 |---|---|---|
 | **API key** (project-scoped) | `OTPY_API_KEY` / `--api-key` | Authenticates the OTP API and usage calls: `get_usage`, `send_test_otp`, `verify_test_otp`. This is the same `otpy_...` key you use to send real OTPs from your product. |
-| **User key** (user-scoped) | `OTPY_USER_KEY` / `--user-key` | Authenticates project reads and provides live scope gating for billing/write tools. This is a separate `otpy_uk_...` secret, obtained from the **Integration** page (`/integrate`) on [dash.otpy.ir](https://dash.otpy.ir). |
+| **User key** (user-scoped) | `OTPY_USER_KEY` / `--user-key` | Authenticates project reads, referral tools, and live scope gating for billing/write tools. This is a separate `otpy_uk_...` secret, obtained from the **Integration** page (`/integrate`) on [dash.otpy.ir](https://dash.otpy.ir). |
 
 The API-key-only tools are `get_usage` and `get_integration_snippet`. Project reads (`list_projects`, `list_otp_messages`) use the enabled user key, while `list_transactions` also requires its `billing` scope. Any tool that requires a user key is denied outright if none is configured.
 
@@ -75,8 +75,8 @@ Every user key has exactly two independently toggleable scopes, `write` and `bil
 
 | Scope | Grants |
 |---|---|
-| `write` | `send_test_otp`, `verify_test_otp`, `create_api_key` |
-| `billing` | `get_balance`, `list_api_keys`, `list_transactions` |
+| `write` | `send_test_otp`, `verify_test_otp`, `create_api_key`; `referral_set_code`, `referral_cashout`, `referral_transfer` (the referral writes also require `billing`) |
+| `billing` | `get_balance`, `list_api_keys`, `list_transactions`, `referral_overview`, `referral_earnings` (the referral writes also require `write`) |
 | `root` (derived: `write` and `billing` both true) | Everything above — not a separate scope, just shorthand for "has both". |
 
 Create a user key with the scopes you need on the **Integration** page (`/integrate`) of [dash.otpy.ir](https://dash.otpy.ir) (create/list/revoke and toggling `write`/`billing` all live there). The raw `otpy_uk_...` secret is shown exactly once at creation time — copy it into `OTPY_USER_KEY` immediately.
@@ -96,7 +96,9 @@ A user key can optionally be restricted to specific projects (`user_project_gran
 - **Zero grant rows** → unrestricted: the key can act on any project its owner can reach.
 - **One or more grant rows** → restricted to exactly those project ids.
 
-Whenever a tool call includes a `project_id` argument, the server checks this alongside the write/billing scope check (same live network call) and denies the call if the presented user key isn't granted access to that project.
+ Whenever a tool call includes a `project_id` argument, the server checks this alongside the write/billing scope check (same live network call) and denies the call if the presented user key isn't granted access to that project.
+
+ Referral tools (`referral_*`) take no `project_id`: the referral API refuses any user key that has project grant rows, regardless of its scopes.
 
 ## Tools
 
@@ -110,8 +112,22 @@ Whenever a tool call includes a `project_id` argument, the server checks this al
 | `list_api_keys` | `billing` | List project API keys and limits |
 | `get_integration_snippet` | none | Generate copyable code snippets |
 | `send_test_otp` | `write` | Send a test OTP code to a phone number |
-| `verify_test_otp` | `write` | Verify a test OTP code |
-| `create_api_key` | `write` | Create a new API key with custom limits |
+ | `verify_test_otp` | `write` | Verify a test OTP code |
+ | `create_api_key` | `write` | Create a new API key with custom limits |
+ | `referral_overview` | `billing` | Referral code, percent, fee/minimum, balances, referee count, and cash-outs (exactly what the API returns) |
+ | `referral_earnings` | `billing` | Signed referral earnings as JSON or spreadsheet-safe CSV, with cursor paging |
+ | `referral_set_code` | `write` + `billing` | Change the referral code once, permanently (requires `confirm: true`) |
+ | `referral_cashout` | `write` + `billing` | Request a cash-out to the bank account saved on the dashboard (requires `confirm: true`) |
+ | `referral_transfer` | `write` + `billing` | Transfer referral balance to the main wallet (requires `confirm: true`) |
+
+ ### Referral tools
+
+ All referral tools use the **user key** against `/v1/mcp-scope/referral*`; user keys limited to specific projects are refused. Reads (`referral_overview`, `referral_earnings`) need the `billing` scope. Writes need both `write` and `billing`.
+
+ - `referral_set_code`, `referral_cashout`, and `referral_transfer` require `confirm: true`; without it they make no API call and return a warning. Changing the referral code is permanent after one change and invalidates old code/links.
+ - Current fee, minimum cash-out, and percent are shown by `referral_overview` and the dashboard; no rate or minimum is hard-coded in the server. Cash-out pays to the شبا saved in the dashboard «کسب درآمد» page; bank-account setup is dashboard-only.
+ - `referral_cashout` and `referral_transfer` accept an optional `idempotency_key` (a UUID is generated if omitted), always return the key used (including on API errors and timeouts), and must be retried with the same key because the first request may have gone through. They never retry automatically.
+ - `referral_earnings` passes signed toman amounts through (clawbacks are negative; balances may be negative). CSV has a header row, proper escaping, formula-safe cells, and a cursor paging notice in both JSON and CSV; follow the cursor instead of truncating.
 
 Integration snippets always read `OTPY_API_KEY` from the runtime environment; the MCP server never embeds the configured raw API key in generated code.
 

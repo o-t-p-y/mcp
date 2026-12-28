@@ -12,6 +12,7 @@
 - **ابزارهای خواندن پروژه** (کلید کاربری فعال): `list_projects`، `list_otp_messages`
 - **ابزارهای صورتحساب** (کلید کاربری با اسکوپ `billing`): `get_balance`، `list_api_keys`، `list_transactions`
 - **ابزارهای نوشتن** (کلید کاربری با اسکوپ `write`): `send_test_otp`، `verify_test_otp`، `create_api_key`
+- **ابزارهای معرفی** (کلید کاربری؛ `billing` برای خواندن، `write` + `billing` برای نوشتن): `referral_overview`، `referral_earnings`، `referral_set_code`، `referral_cashout`، `referral_transfer`
 
 همه چک‌های اسکوپ در هر فراخوانی به‌صورت زنده با API تأیید می‌شوند — هیچ دورزدن سمت کلاینتی وجود ندارد.
 

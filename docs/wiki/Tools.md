@@ -93,9 +93,64 @@ Create a new project API key with optional limits.
 - **Output on replay:** `{ api_key_id, key_prefix, version, replayed: true }` — same idempotent request returns metadata only, never the secret again.
 - **Auth:** `OTPY_USER_KEY` with `write` (and project role admin/dev, enforced in SQL)
 
+## Referral tools (user key; reads need `billing`, writes need `write` + `billing`)
+
+All referral tools call `/v1/mcp-scope/referral*` with the **user key** (never the project API key). User keys limited to specific projects are refused (`forbidden`). Amounts are in tomans; signed earnings and negative balances are passed through unchanged.
+
+### `referral_overview`
+
+Get the referral overview exactly as the API returns it.
+
+- **Input:** none
+- **Calls:** `GET /v1/mcp-scope/referral`
+- **Output:** `{ referral_code, can_change_code, referral_percent, referral_fee_percent, referral_cashout_min_toman, balance_toman, total_earned_toman, referee_count, cashouts: [{ id, gross_toman, fee_toman, net_toman, fee_percent, status, bank_reference, reject_reason, created_at, resolved_at }] }`
+- **Auth:** `OTPY_USER_KEY` with `billing`; project-restricted keys refused
+
+### `referral_earnings`
+
+List signed referral earnings with cursor paging.
+
+- **Input:** `from?`, `to?` (`YYYY-MM-DD`; pass both together), `referee_id?`, `cursor?`, `limit?` (1–1000, default 50), `format?` (`json` | `csv`, default `json`)
+- **Calls:** `GET /v1/mcp-scope/referral/earnings` (sends `format=csv` for CSV)
+- **Output:** signed toman amounts (clawbacks negative; balances may be negative). CSV includes a header row, proper escaping, spreadsheet-safe cells (`=`, `+`, `-`, `@` prefixed unless the cell is a plain number), and a paging notice. If more pages exist, both formats say so and include the next cursor; follow it instead of truncating.
+- **Auth:** `OTPY_USER_KEY` with `billing`; project-restricted keys refused
+
+### `referral_set_code`
+
+Change the referral code once and forever.
+
+- **Input:** `code` (required), `confirm` (required; must be `true`)
+- **Calls:** `PUT /v1/mcp-scope/referral/code` with `{ code }`
+- **Warning:** without `confirm: true`, no API call is made and a warning explains that the code can be changed only **once**, forever, that the change cannot be undone, and that the old code and links stop working.
+- **Output:** `{ ok: true }` (success); documented errors are mapped with their original code (e.g. `invalid`, `taken`, `already_changed`).
+- **Auth:** `OTPY_USER_KEY` with `write` + `billing`; project-restricted keys refused
+
+### `referral_cashout`
+
+Request a cash-out from the referral balance to the bank account (شبا) saved in the dashboard «کسب درآمد» page.
+
+- **Input:** `amount_toman` (required; positive safe integer), `confirm` (required; must be `true`), `idempotency_key?` (up to 100 characters; a UUID is generated if omitted)
+- **Calls:** `POST /v1/mcp-scope/referral/cashouts` with `{ amount_toman, idempotency_key }`
+- **Warning:** without `confirm: true`, no API call is made and a warning explains that money would move and a fee applies; read the current fee and minimum with `referral_overview` or the dashboard (no rate/minimum is hard-coded).
+- **Output:** API result plus `idempotency_key` used. Bank-account setup is dashboard-only (no tool); when the API returns `iban_required`, add the شبا in the dashboard «کسب درآمد» page. On API errors or timeouts the key is still returned with advice to retry using the same key because the first request may have gone through; the tool never retries automatically.
+- **Auth:** `OTPY_USER_KEY` with `write` + `billing`; project-restricted keys refused
+
+### `referral_transfer`
+
+Transfer from the referral balance to the main wallet.
+
+- **Input:** `amount_toman` (required; positive safe integer), `confirm` (required; must be `true`), `idempotency_key?` (up to 100 characters; a UUID is generated if omitted)
+- **Calls:** `POST /v1/mcp-scope/referral/transfers` with `{ amount_toman, idempotency_key }`
+- **Warning:** without `confirm: true`, no API call is made and a warning explains that money would move to the main wallet and a fee applies; read the current fee with `referral_overview` or the dashboard (no rate is hard-coded).
+- **Output:** API result plus `idempotency_key` used; API errors and timeouts still return the key and tell the caller to retry with the same key (never retried automatically).
+- **Auth:** `OTPY_USER_KEY` with `write` + `billing`; project-restricted keys refused
+
 ## Error behavior
 
 - Missing `project_id` on a tool that requires it → `isError: "project_id is required."`
 - No `OTPY_USER_KEY` configured → write/billing tools fail closed with setup instructions.
 - Scope missing (`write`/`billing` false) → `isError` naming the missing scope.
 - Project not granted → `isError` naming the project and where to grant it.
+- Referral tools with a project-restricted user key → `isError` explaining unrestricted user key is required and keeping the original `forbidden` code.
+- Cash-out `iban_required` → `isError` telling the user to add their شبا in the dashboard «کسب درآمد» page, keeping `iban_required`.
+- Other referral API errors → short clear message keeping the original error code (e.g. `bad_date_range`, `bad_cursor`, `taken`, `already_changed`, `kyc_required`, `below_minimum`, `insufficient`, `pending_exists`, `conflict`).
